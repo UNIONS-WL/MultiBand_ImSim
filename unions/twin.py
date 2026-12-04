@@ -774,7 +774,9 @@ def finish(run):
     table = pd.DataFrame([{k: v for k, v in r.items() if k not in ("VIGNET", "SHAPES")}
                           | {k: r["SHAPES"][k] for k in ("HSM_T_PSF", "HSM_G1_PSF", "HSM_G2_PSF")}
                           for r in rows])
-    table.to_parquet(run.shared / "ccds.parquet")
+    tmp_pq = run.shared / f"ccds.{os.getpid()}.parquet.tmp"
+    table.to_parquet(tmp_pq)
+    os.replace(tmp_pq, run.shared / "ccds.parquet")
 
     tiles = [t for t in run.tiles if done_tile(run, t)]
     for b, sim in run.sim.items():
