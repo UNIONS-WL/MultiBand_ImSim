@@ -32,6 +32,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import galsim
 import numpy as np
@@ -74,6 +75,61 @@ def branch_shear(name, shear):
     return sign[name[1]] * shear, sign[name[3]] * shear
 
 
+class BranchSpec(NamedTuple):
+    """Shear specification of one branch.
+
+    When ``z_range`` is ``None``, every galaxy receives ``g``. Otherwise galaxies
+    with ``z_lo <= z < z_hi`` receive ``g`` and all other galaxies receive ``g_bg``.
+    """
+
+    g: tuple[float, float]
+    g_bg: tuple[float, float] = (0.0, 0.0)
+    z_range: tuple[float, float] | None = None
+
+
+def galaxy_shear(spec, z):
+    """Shear ``(g1, g2)`` applied to a galaxy at redshift ``z`` under ``spec``."""
+    if spec.z_range is None:
+        return spec.g
+    z_lo, z_hi = spec.z_range
+    return spec.g if (z_lo <= z < z_hi) else spec.g_bg
+
+
+def parse_branches(cfg):
+    """Map branch names to :class:`BranchSpec` from ``cfg``.
+
+    Constant-shear branches come from ``cfg["branches"]``. When ``cfg["z_slices"]``
+    is present (a list of ``[z_lo, z_hi]`` pairs), redshift-sliced branches are
+    added for each slice ``a``:
+
+    - ``slice_background: minus`` (default, DES Y3 style): ``1p2z_z{a}`` with
+      ``(+g, 0)`` in the slice and ``(-g, 0)`` outside, and ``1z2p_z{a}`` with
+      ``(0, +g)`` in the slice and ``(0, -g)`` outside.
+    - ``slice_background: zero`` (paired ±g around zero): ``1p2z_z{a}``,
+      ``1m2z_z{a}``, ``1z2p_z{a}``, ``1z2m_z{a}`` with ``(0, 0)`` outside.
+    """
+    shear = float(cfg["shear"])
+    branches = {b: BranchSpec(branch_shear(b, shear)) for b in cfg["branches"]}
+    z_slices = cfg.get("z_slices")
+    if z_slices:
+        bg_mode = cfg.get("slice_background", "minus")
+        if bg_mode not in ("minus", "zero"):
+            raise ValueError(f"slice_background must be 'minus' or 'zero', got {bg_mode!r}")
+        for idx, pair in enumerate(z_slices):
+            z_range = (float(pair[0]), float(pair[1]))
+            if z_range[0] >= z_range[1]:
+                raise ValueError(f"z_slices[{idx}] must have z_lo < z_hi, got {pair!r}")
+            if bg_mode == "minus":
+                branches[f"1p2z_z{idx}"] = BranchSpec((shear, 0.0), (-shear, 0.0), z_range)
+                branches[f"1z2p_z{idx}"] = BranchSpec((0.0, shear), (0.0, -shear), z_range)
+            else:
+                for base in ("1p2z", "1m2z", "1z2p", "1z2m"):
+                    branches[f"{base}_z{idx}"] = BranchSpec(
+                        branch_shear(base, shear), (0.0, 0.0), z_range
+                    )
+    return branches
+
+
 class Run:
     """Paths and campaign inputs of one run."""
 
@@ -83,8 +139,8 @@ class Run:
         self.root = Path(cfg["output_root"])
         tag = f"{cfg['layout']}_{cfg['sim_num']}"
         self.shared = self.root / f"{tag}_shared"
-        self.branches = {b: branch_shear(b, cfg["shear"]) for b in cfg["branches"]}
-        self.sim = {b: self.root / f"{b}_{tag}" for b in cfg["branches"]}
+        self.branches = parse_branches(cfg)
+        self.sim = {b: self.root / f"{b}_{tag}" for b in self.branches}
         # tile ID -> (real header, exposures it coadds)
         self.tiles = {}
         for path in sorted(glob.glob(str(self.campaign / "tiles/CFIS.*.r.fits"))):
@@ -202,7 +258,8 @@ def make_truth(run):
     galaxy in `mag_range` at its own position and position angle, its patch
     moved onto the campaign and kept over the exposures (`transplant`), so blending is SKiLLS's."""
     cfg = run.cfg
-    cols = ["index", "Re_arcsec", "BA", "shape/sersic_n", cfg["mag_column"]]
+    z_col = cfg.get("z_column", "zobs")
+    cols = ["index", "Re_arcsec", "BA", "shape/sersic_n", cfg["mag_column"], z_col]
     rng = np.random.default_rng([cfg["seed"], 0])
     if cfg["layout"] == "grid":
         ra, dec = lattice(run)
@@ -223,6 +280,7 @@ def make_truth(run):
             "RA": ra,
             "DEC": dec,
             "SKILLS_INDEX": pick["index"].to_numpy().astype(np.int64),
+            "Z_TRUE": pick[z_col].to_numpy().astype(np.float64),
             "MAG_R": mag,
             "FLUX_ZP30": 10 ** (-0.4 * (mag - 30)),
             "SERSIC_N": np.clip(pick["shape/sersic_n"].to_numpy(), SERSIC_N_MIN, SERSIC_N_MAX),
@@ -483,6 +541,39 @@ def gal_info(row, flux):
             "Re": row["RE_ARCSEC"], "axis_ratio": row["Q"]}
 
 
+def draw_galaxies(cand, x, y, locals_, psf_iter, zp, branches, psf_method, nx=CCD_NX, ny=CCD_NY):
+    """Draw ``cand`` galaxies onto per-branch canvases of shape ``(ny, nx)``.
+
+    Each galaxy is rendered once per distinct shear ``(g1, g2)`` it receives
+    across ``branches`` and accumulated onto every branch that assigns that
+    shear. All shears of a galaxy share the same stamp size ``n``.
+    """
+    canvases = {b: galsim.ImageF(nx, ny) for b in branches}
+    has_z = "Z_TRUE" in cand.colnames if hasattr(cand, "colnames") else (
+        len(cand) > 0 and "Z_TRUE" in cand[0]
+    )
+    for row, xi, yi, lw, psf_here in zip(cand, x, y, locals_, psf_iter):
+        pos = galsim.PositionD(xi, yi)
+        info = gal_info(row, 10 ** (-0.4 * (row["MAG_R"] - zp)))
+        z_val = float(row["Z_TRUE"]) if has_z else None
+        by_shear = {}
+        for b, spec in branches.items():
+            if spec.z_range is not None and z_val is None:
+                raise ValueError(f"Branch {b!r} requires Z_TRUE in truth table")
+            g = galaxy_shear(spec, z_val)
+            by_shear.setdefault(g, []).append(b)
+        n = None
+        for g, b_list in by_shear.items():
+            obj = _build_galaxy_model(info, "r", 0.0, g, True, psf_here)
+            n = n or min(obj.getGoodImageSize(lw.minLinearScale()), STAMP_MAX)
+            st = obj.drawImage(nx=n, ny=n, wcs=lw, center=pos, method=psf_method)
+            for b in b_list:
+                overlap = st.bounds & canvases[b].bounds
+                if overlap.isDefined():
+                    canvases[b][overlap] += st[overlap]
+    return canvases
+
+
 TRUTH = STARS = None  # set before the worker pool forks
 
 
@@ -521,18 +612,8 @@ def draw_ccd(task):
         return t, x, y, locals_
 
     cand, x, y, locals_ = on_ccd(TRUTH)
-    canvases = {b: galsim.ImageF(CCD_NX, CCD_NY) for b in run.branches}
-    for row, xi, yi, lw, psf_here in zip(cand, x, y, locals_, psf.at(x, y, locals_)):
-        pos = galsim.PositionD(xi, yi)
-        info = gal_info(row, 10 ** (-0.4 * (row["MAG_R"] - zp)))
-        n = None
-        for b, g in run.branches.items():
-            obj = _build_galaxy_model(info, "r", 0.0, g, True, psf_here)
-            n = n or min(obj.getGoodImageSize(lw.minLinearScale()), STAMP_MAX)
-            st = obj.drawImage(nx=n, ny=n, wcs=lw, center=pos, method=psf.method)
-            overlap = st.bounds & canvases[b].bounds
-            if overlap.isDefined():
-                canvases[b][overlap] += st[overlap]
+    canvases = draw_galaxies(cand, x, y, locals_, psf.at(x, y, locals_), zp,
+                             run.branches, psf.method)
 
     stars = galsim.ImageF(CCD_NX, CCD_NY)
     n_star = 0
@@ -689,12 +770,18 @@ def finish(run):
     for b, sim in run.sim.items():
         sim.mkdir(parents=True, exist_ok=True)
         (sim / "tiles.txt").write_text("".join(f"{t}\n" for t in tiles))
-        g1, g2 = run.branches[b]
-        (sim / "basic_info.txt").write_text(
-            f"g_cosmic = {g1} {g2}\n"
-            f"branch = {b}\n"
-            f"campaign_dir = {run.campaign}\n"
-            f"psf_dict = {run.cfg['psf_dict']}\n")
+        spec = run.branches[b]
+        g1, g2 = spec.g
+        info_lines = [
+            f"g_cosmic = {g1} {g2}",
+            f"branch = {b}",
+            f"campaign_dir = {run.campaign}",
+            f"psf_dict = {run.cfg['psf_dict']}",
+        ]
+        if spec.z_range is not None:
+            info_lines.append(f"z_range = {spec.z_range[0]} {spec.z_range[1]}")
+            info_lines.append(f"g_bg = {spec.g_bg[0]} {spec.g_bg[1]}")
+        (sim / "basic_info.txt").write_text("\n".join(info_lines) + "\n")
         cat = sim / "catalogues" / "input"
         cat.mkdir(parents=True, exist_ok=True)
         link(run.shared / "truth.fits", cat / "truth.fits")
