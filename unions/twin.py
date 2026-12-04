@@ -139,6 +139,7 @@ class Run:
         self.root = Path(cfg["output_root"])
         tag = f"{cfg['layout']}_{cfg['sim_num']}"
         self.shared = self.root / f"{tag}_shared"
+        self.work_id = f"run-{os.getpid()}"
         self.branches = parse_branches(cfg)
         self.sim = {b: self.root / f"{b}_{tag}" for b in self.branches}
         # tile ID -> (real header, exposures it coadds)
@@ -483,7 +484,10 @@ def ccd_psf(run, exp, ccd, inputs, gwcs, centre):
     hdul = psfex_in_sim_frame(read_psfex(cfg["psfex_models"], exp, ccd))
     path = run.shared / "psfex" / psfex_name(exp, ccd)
     path.parent.mkdir(exist_ok=True)
-    hdul.writeto(path, overwrite=True)
+    if not path.exists():
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        hdul.writeto(tmp, overwrite=True)
+        os.replace(tmp, path)
     h = hdul[1].header
     row = {"PSFEX_ACCEPTED": h["ACCEPTED"], "PSFEX_CHI2": h["CHI2"],
            "PSFEX_GATE": h["ACCEPTED"] >= PSFEX_STAR_THRESH and h["CHI2"] <= PSFEX_CHI2_THRESH}
@@ -580,7 +584,7 @@ TRUTH = STARS = None  # set before the worker pool forks
 def draw_ccd(task):
     """Draw one CCD in every branch; write image, weight and flag arrays."""
     run, exp, ccd, inputs = task
-    work = run.shared / "work" / exp
+    work = run.shared / "work" / run.work_id / exp
     with fits.open(run.exp_path(exp)) as f:
         real = f[ccd + 1]
         header = ccd_header(real.header)
@@ -662,7 +666,7 @@ def exp_file(kind, exp):
 def assemble(task):
     """Write one exposure's per-branch images and shared weight and flag."""
     run, exp, rows = task
-    work = run.shared / "work" / exp
+    work = run.shared / "work" / run.work_id / exp
     primary = fits.getheader(run.exp_path(exp), 0)
     headers = [fits.Header.fromstring(r["HEADER"]) for r in sorted(rows, key=lambda r: r["CCD"])]
 
@@ -670,22 +674,28 @@ def assemble(task):
         hdus = [fits.PrimaryHDU(header=primary)]
         for ccd, h in enumerate(headers):
             hdus.append(fits.ImageHDU(np.load(work / f"{ccd:02d}-{part}.npy"), header=h))
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
         fits.HDUList(hdus).writeto(tmp, overwrite=True)
         os.replace(tmp, path)
 
     shared_exp = run.shared / "SP_exp"
     shared_exp.mkdir(parents=True, exist_ok=True)
     for kind in ("weight", "flag"):
-        write(shared_exp / exp_file(kind, exp), kind)
+        dst = shared_exp / exp_file(kind, exp)
+        if not dst.exists():
+            write(dst, kind)
     for b, sim in run.sim.items():
         d = sim / "images" / "SP_exp"
         d.mkdir(parents=True, exist_ok=True)
         write(d / exp_file("image", exp), b)
         for kind in ("weight", "flag"):
             link(shared_exp / exp_file(kind, exp), d / exp_file(kind, exp))
-    with open(run.shared / "psf" / f"{exp}.pickle", "wb") as f:
-        pickle.dump([{k: v for k, v in r.items() if k != "HEADER"} for r in rows], f)
+    psf_pkl = run.shared / "psf" / f"{exp}.pickle"
+    if not psf_pkl.exists():
+        tmp = psf_pkl.with_suffix(f".{os.getpid()}.tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump([{k: v for k, v in r.items() if k != "HEADER"} for r in rows], f)
+        os.replace(tmp, psf_pkl)
     shutil.rmtree(work)
 
 
@@ -757,7 +767,7 @@ def finish(run):
             rows += pickle.load(f)
     psf_dict = {f"{r['EXPOSURE']}-{r['CCD']}": {"VIGNET": r["VIGNET"], "SHAPES": r["SHAPES"]}
                 for r in rows if r.get("HAS_STARS", True)}
-    tmp = Path(run.cfg["psf_dict"] + ".tmp")
+    tmp = Path(f"{run.cfg['psf_dict']}.{os.getpid()}.tmp")
     with open(tmp, "wb") as f:
         pickle.dump(psf_dict, f)
     os.replace(tmp, run.cfg["psf_dict"])
