@@ -792,12 +792,19 @@ def main():
     p.add_argument("config")
     p.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
     p.add_argument("--tiles", nargs="+", help="build only these tiles and their exposures")
+    p.add_argument("--branches", nargs="+", help="build only this subset of configured branches")
     p.add_argument("--shard", nargs=2, type=int, metavar=("I", "N"),
                    help="draw only exposures I, I+N, ... and stop before the tiles")
     args = p.parse_args()
 
     with open(args.config) as f:
         run = Run(yaml.safe_load(f))
+    if args.branches:
+        unknown = [b for b in args.branches if b not in run.branches]
+        if unknown:
+            raise SystemExit(f"Unknown branches: {unknown} (configured: {list(run.branches)})")
+        run.branches = {b: run.branches[b] for b in args.branches}
+        run.sim = {b: run.sim[b] for b in args.branches}
     tiles = args.tiles or run.build
     exps = sorted({e for t in tiles for e in run.tiles[t][1]})
     run.shared.mkdir(parents=True, exist_ok=True)
