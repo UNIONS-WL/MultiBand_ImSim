@@ -701,7 +701,12 @@ def assemble(task):
 
 def link(src, dst):
     if not dst.exists():
-        os.link(src, dst)
+        try:
+            os.link(src, dst)
+        except OSError as exc:
+            if exc.errno != 18:  # EXDEV: cross-device link (e.g. /scratch -> /local/scratch)
+                raise
+            os.symlink(os.path.realpath(src), dst)
 
 
 # --- tiles ------------------------------------------------------------------
