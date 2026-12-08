@@ -11,7 +11,8 @@ as the real tiles are. The output is ShapePipe's image-simulation input layout
 (see README.md).
 
 Optional config keys change one ingredient each (README.md, "Rungs"):
-`camera: tan` (each CCD's WCS without its distortion), `noise_rms: exposure`
+`camera: tan` (each CCD's WCS without its distortion), `camera: mirror`
+(each CCD seen in a mirror: opposite parity), `noise_rms: exposure`
 (one rms per exposure), `noise_scale` (every rms times this),
 `psf_shape: round` (the stars' size, zero ellipticity), `psf_fwhm_scale`
 (every CCD's Moffat FWHM times this), `masks: none` (unit weight, no flags), `coadd: median`
@@ -282,6 +283,25 @@ def undistort(h):
     return h
 
 
+def mirror(h):
+    """The CCD seen in a mirror, covering the same sky: the pixel axis that
+    runs against the sky (x where CD1_1 < 0, else y; real MegaCam CCDs are
+    rotated 180 degrees in half the focal plane) is reversed, so every CCD has
+    CD1_1 > 0 and CD2_2 > 0, the opposite parity to the real camera.
+
+    Returns the header and the numpy axis of the reversed pixel axis (1 for x,
+    0 for y). Pixel p along it becomes N + 1 - p: CRPIX becomes N + 1 - CRPIX
+    and that axis's CD column changes sign; the TPV terms act after CD and are
+    unchanged, so every pixel sees the sky its mirror pixel saw.
+    """
+    h = h.copy()
+    i = 1 if h["CD1_1"] < 0 else 2
+    h[f"CRPIX{i}"] = (CCD_NX if i == 1 else CCD_NY) + 1 - h[f"CRPIX{i}"]
+    for j in (1, 2):
+        h[f"CD{j}_{i}"] = -h[f"CD{j}_{i}"]
+    return h, 2 - i
+
+
 def trim(a):
     return a[:CCD_NY, OVERSCAN_X:OVERSCAN_X + CCD_NX]
 
@@ -322,8 +342,15 @@ def draw_ccd(task):
     weight = trim(fits.getdata(run.exp_path(exp, ".weight"), ccd + 1))
     flag = trim(fits.getdata(run.exp_path(exp, ".flag"), ccd + 1))
     rms = sky_rms(data, (weight > 0) & (flag == 0))
-    if run.cfg.get("camera", "real") == "tan":
+    camera = run.cfg.get("camera", "real")
+    if camera == "tan":
         header = undistort(header)
+    extra = {}
+    if camera == "mirror":
+        # weight, flag and noise are mirrored with the CCD, so they stay on the sky
+        header, axis = mirror(header)
+        weight, flag = np.flip(weight, axis), np.flip(flag, axis)
+        extra["FLIP_AXIS"] = axis
     if run.cfg.get("masks", "real") == "none":
         weight, flag = np.ones_like(weight), np.zeros_like(flag)
 
@@ -379,17 +406,19 @@ def draw_ccd(task):
         "PSF_BETA": beta, "PSF_FWHM": fwhm, "PSF_G1_IN": pg1, "PSF_G2_IN": pg2,
         "STAR_T": target[0], "STAR_G1": target[1], "STAR_G2": target[2], "HAS_STARS": target[3],
         "HEADER": header.tostring(), "VIGNET": stamp, "SHAPES": shapes,
-    }
+    } | extra
 
 
 def exp_file(kind, exp):
     return f"simu_{kind}-{exp}.fits"
 
 
-def noise(run, exp, ccd, rms):
-    """The CCD's Gaussian noise: seeded by exposure and CCD, shared by the branches."""
-    return np.random.default_rng([run.cfg["seed"], int(exp), ccd]).normal(
+def noise(run, exp, ccd, rms, axis=None):
+    """The CCD's Gaussian noise: seeded by exposure and CCD, shared by the
+    branches; reversed along `axis` for a mirrored CCD."""
+    n = np.random.default_rng([run.cfg["seed"], int(exp), ccd]).normal(
         0.0, rms, (CCD_NY, CCD_NX)).astype(np.float32)
+    return n if axis is None else np.flip(n, axis)
 
 
 def assemble(task):
@@ -414,7 +443,7 @@ def assemble(task):
         for ccd, h in enumerate(headers):
             data = np.load(work / f"{ccd:02d}-{part}.npy")
             if part in run.branches:
-                data = data + noise(run, exp, ccd, rows[ccd]["RMS"])
+                data = data + noise(run, exp, ccd, rows[ccd]["RMS"], rows[ccd].get("FLIP_AXIS"))
             hdus.append(fits.ImageHDU(data, header=h))
         tmp = path.with_suffix(".tmp")
         fits.HDUList(hdus).writeto(tmp, overwrite=True)
