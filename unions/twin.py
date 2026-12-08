@@ -13,7 +13,8 @@ as the real tiles are. The output is ShapePipe's image-simulation input layout
 Optional config keys change one ingredient each (README.md, "Rungs"):
 `camera: tan` (each CCD's WCS without its distortion), `noise_rms: exposure`
 (one rms per exposure), `noise_scale` (every rms times this),
-`psf_shape: round` (the stars' size, zero ellipticity), `masks: none` (unit weight, no flags), `coadd: median`
+`psf_shape: round` (the stars' size, zero ellipticity), `psf_fwhm_scale`
+(every CCD's Moffat FWHM times this), `masks: none` (unit weight, no flags), `coadd: median`
 (SWarp COMBINE_TYPE MEDIAN), `tiles:` (build only these), and
 `exposures_from: <tag>` (hard-link the exposures and PSFs of sim `<tag>`,
 drawn from the same galaxies, noise and camera, instead of drawing them).
@@ -334,6 +335,7 @@ def draw_ccd(task):
     centre = galsim.PositionD((CCD_NX + 1) / 2, (CCD_NY + 1) / 2)
     local = gwcs.local(centre)
     fwhm, pg1, pg2 = fit_psf(target[:3], beta, local, size)
+    fwhm *= run.cfg.get("psf_fwhm_scale", 1.0)
     psf = psf_profile(beta, fwhm, pg1, pg2)
     stamp = draw_psf(psf, local, size)
     # The PSF is constant in the CCD's pixel frame, so the one stamp is the

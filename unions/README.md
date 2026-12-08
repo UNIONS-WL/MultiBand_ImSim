@@ -102,6 +102,7 @@ across rungs.
 | `camera` | `real`, `tan` | `tan`: each CCD's WCS reduced to a pure TAN projection, the TPV polynomial's affine part folded into CD and CRPIX and its higher orders (the field distortion) dropped: on run 2 a CCD moves on the sky by up to 14″ at its centre and 27″ at a corner, and its pixel scale changes by up to 1.5 %. Galaxies, PSF fit and dictionary stamp, coadd and ShapePipe all read the written header, so they stay consistent; the PSF is then constant on the sky as well as in pixels |
 | `noise_rms` | `ccd`, `exposure` | `exposure`: every CCD gets the median of its exposure's 40 CCD sky rms (same noise seeds, so the noise is each CCD's rescaled) |
 | `noise_scale` | 1, a number | every CCD's noise rms times this (same seeds, so the noise image is scaled) |
+| `psf_fwhm_scale` | 1, a number | every CCD's fitted Moffat FWHM times this, β and shear unchanged; the PSF drawn, the dictionary stamp and its HSM shapes are the scaled PSF |
 | `psf_shape` | `stars`, `round` | `round`: the Moffat keeps the CCD's star size T and has zero HSM ellipticity on the sky at the CCD centre |
 | `masks` | `real`, `none` | `none`: unit weight and zero flag on every pixel (the noise rms is still measured on the real good pixels) |
 | `coadd` | `weighted`, `median` | SWarp `COMBINE_TYPE` |
