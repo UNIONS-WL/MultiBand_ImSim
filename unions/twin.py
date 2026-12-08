@@ -13,7 +13,8 @@ as the real tiles are. The output is ShapePipe's image-simulation input layout
 Optional config keys change one ingredient each (README.md, "Rungs"):
 `camera: tan` (each CCD's WCS without its distortion), `noise_rms: exposure`
 (one rms per exposure), `noise_scale` (every rms times this),
-`psf_shape: round` (the stars' size, zero ellipticity), `masks: none` (unit weight, no flags), `coadd: median`
+`psf_shape: round` (the stars' size, zero ellipticity), `psf_shape: fabian`
+(Fabian Hervás-Peters' October PSF stamps, `unions/fabpsf.py`), `masks: none` (unit weight, no flags), `coadd: median`
 (SWarp COMBINE_TYPE MEDIAN), `tiles:` (build only these), and
 `exposures_from: <tag>` (hard-link the exposures and PSFs of sim `<tag>`,
 drawn from the same galaxies, noise and camera, instead of drawing them).
@@ -51,6 +52,7 @@ from shapepipe.modules.psfex_interp_package.psfex_interp import (
     _hsm_row,
 )
 
+from unions import fabpsf
 from modules.ImSimObject import (
     Q_MAX,
     Q_MIN,
@@ -333,12 +335,21 @@ def draw_ccd(task):
 
     centre = galsim.PositionD((CCD_NX + 1) / 2, (CCD_NY + 1) / 2)
     local = gwcs.local(centre)
-    fwhm, pg1, pg2 = fit_psf(target[:3], beta, local, size)
-    psf = psf_profile(beta, fwhm, pg1, pg2)
-    stamp = draw_psf(psf, local, size)
     # The PSF is constant in the CCD's pixel frame, so the one stamp is the
     # PSF at every position; on the sky it follows the WCS's local distortion.
-    psf_pix = local.toImage(psf)
+    if run.cfg.get("psf_shape", "stars") == "fabian":
+        fab = run.cfg["fabian_psf"]
+        stamp, (r_hm, r1, r2) = fabpsf.stamp(
+            Path(fab["models"]) / f"star_split_ratio_80-{exp}-{ccd}.psf",
+            centre.x - 1, centre.y - 1, fab["cut1"], fab["cut2"])
+        psf_pix, method = fabpsf.profile(stamp, 1.0), "no_pixel"
+        psf_row = {"TUKEY_R_HM": r_hm, "TUKEY_R1": r1, "TUKEY_R2": r2}
+    else:
+        fwhm, pg1, pg2 = fit_psf(target[:3], beta, local, size)
+        psf = psf_profile(beta, fwhm, pg1, pg2)
+        stamp = draw_psf(psf, local, size)
+        psf_pix, method = local.toImage(psf), "auto"
+        psf_row = {"PSF_BETA": beta, "PSF_FWHM": fwhm, "PSF_G1_IN": pg1, "PSF_G2_IN": pg2}
     shapes = _hsm_columns(_hsm_row(stamp, hsm_sky(stamp, local), local), "PSF")
 
     # galaxies whose stamp may touch the CCD
@@ -362,7 +373,7 @@ def draw_ccd(task):
         for b, (g1, g2) in run.branches.items():
             obj = galsim.Convolve(gal.shear(g1=g1, g2=g2), psf_here)
             n = n or min(obj.getGoodImageSize(lw.minLinearScale()), STAMP_MAX)
-            st = obj.drawImage(nx=n, ny=n, wcs=lw, center=pos)
+            st = obj.drawImage(nx=n, ny=n, wcs=lw, center=pos, method=method)
             overlap = st.bounds & canvases[b].bounds
             if overlap.isDefined():
                 canvases[b][overlap] += st[overlap]
@@ -373,8 +384,7 @@ def draw_ccd(task):
     np.save(work / f"{ccd:02d}-weight.npy", weight)
     np.save(work / f"{ccd:02d}-flag.npy", flag)
     return {
-        "EXPOSURE": int(exp), "CCD": ccd, "CCD_RMS": rms, "N_GAL": len(cand),
-        "PSF_BETA": beta, "PSF_FWHM": fwhm, "PSF_G1_IN": pg1, "PSF_G2_IN": pg2,
+        "EXPOSURE": int(exp), "CCD": ccd, "CCD_RMS": rms, "N_GAL": len(cand), **psf_row,
         "STAR_T": target[0], "STAR_G1": target[1], "STAR_G2": target[2], "HAS_STARS": target[3],
         "HEADER": header.tostring(), "VIGNET": stamp, "SHAPES": shapes,
     }
