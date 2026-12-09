@@ -381,8 +381,18 @@ def psfex_stamps(path, x, y):
 
 
 def pixel_profile(stamp):
-    """A stamp as a profile in pixel units, centred on its central pixel."""
-    return galsim.InterpolatedImage(galsim.Image(stamp, scale=1.0), normalization="flux")
+    """A stamp as a profile in pixel units, centred on its central pixel.
+
+    Uses ``Lanczos(15)`` rather than GalSim's default ``Quintic`` interpolant:
+    ``Quintic`` attenuates high-k modes anisotropically (axis vs diagonal),
+    biasing ``no_pixel`` metacalibration ``m_1`` by ``-1.7e-3`` (``m_2`` by
+    ``-0.6e-3``), whereas ``Lanczos(15)`` matches the analytic PSF to ``< 1e-4``.
+    """
+    return galsim.InterpolatedImage(
+        galsim.Image(stamp, scale=1.0),
+        normalization="flux",
+        x_interpolant=galsim.Lanczos(15),
+    )
 
 
 class CcdPsf:
