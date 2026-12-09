@@ -2,11 +2,10 @@
 
 Re-simulate a real ShapePipe campaign with known shear. Every CCD of every real
 exposure keeps its WCS (overscan trimmed), zero point, weight and flag maps,
-and gets SKiLLS galaxies on a sky lattice, built by MultiBand_ImSim's own
-galaxy construction, sheared, convolved with the CCD's PSF (a Moffat matched to
-the CCD's v2.0.0 stars, or the PSFEx model ShapePipe fitted to the real
-exposure; see the PSF section), plus Gaussian noise at the CCD's measured sky
-rms on zero background. The noise depends on exposure and CCD only, so all shear branches
+and gets SKiLLS galaxies built by MultiBand_ImSim's own galaxy construction,
+sheared, convolved with the PSFEx model ShapePipe fitted to the real exposure
+on that CCD, plus Gaussian noise at the CCD's measured sky rms on zero
+background. The noise depends on exposure and CCD only, so all shear branches
 share it. Exposures are coadded onto the real tiles' pixel grids with SWarp,
 as the real tiles are. The output is ShapePipe's image-simulation input layout
 (see README.md).
@@ -37,7 +36,6 @@ from typing import NamedTuple
 import galsim
 import numpy as np
 import pandas as pd
-import pyarrow.dataset as pads
 import pyarrow.feather as feather
 import yaml
 from astropy.io import fits
@@ -336,73 +334,24 @@ def make_stars(run):
 
 # --- PSF --------------------------------------------------------------------
 #
-# Each CCD's PSF is a CcdPsf: the profile to convolve a galaxy with at a CCD
-# position, the stamp ShapePipe is handed as the truth (`psf_dict`), and the
-# method that draws the convolution. Two models (`psf.model` in the config):
-#
-# - moffat: an elliptical Moffat, constant in the CCD's pixel frame, matched at
-#   the CCD centre to the median HSM T, g1, g2 of the CCD's v2.0.0 stars, one
-#   beta for the campaign from the stars' median rho4. Drawn with the pixel.
-# - psfex: the PSFEx model ShapePipe fitted to the real exposure's stars on that
-#   CCD. Its basis already holds the pixel response (PSF_SAMP = 1), so it is
-#   drawn without one. `vary: false` takes the model at the CCD centre as the
-#   PSF everywhere on the CCD (the dictionary stamp is then exact); `vary: true`
-#   evaluates it at each galaxy, as ShapePipe's multi-epoch psfex_interp does,
-#   and ShapePipe is handed the models themselves (`{shared}/psfex/`).
+# Each CCD's PSF is a CcdPsf built from the PSFEx model ShapePipe fitted to the
+# real exposure's stars on that CCD (`psf.psfex_models` in the config). Its
+# basis already holds the pixel response (PSF_SAMP = 1), so it is drawn without
+# one (`method="no_pixel"`). `vary: false` takes the model at the CCD centre as
+# the PSF everywhere on the CCD (the dictionary stamp is then exact);
+# `vary: true` (default) evaluates it at each galaxy, as ShapePipe's
+# multi-epoch psfex_interp does, and ShapePipe is handed `{shared}/psfex/` or
+# fits PSFEx to simulated stars.
 
 PSFEX_PATTERN = "star_split_ratio_80"  # ShapePipe's ME_DOT_PSF_PATTERN
 PSF_CHUNK = 256  # positions per PSFEx evaluation
 PSFEX_STAR_THRESH, PSFEX_CHI2_THRESH = 22, 2  # ShapePipe's v2 psfex_interp gate
 
 
-def star_targets(run, exps):
-    """Per-(exposure, CCD) median star T, g1, g2, and the campaign median rho4."""
-    d = pads.dataset(run.cfg["stars"], format="parquet")
-    cols = ["EXPOSURE", "CCD_NB", "HSM_T_STAR", "HSM_G1_STAR", "HSM_G2_STAR",
-            "HSM_RHO4_STAR", "HSM_FLAG_STAR"]
-    s = d.to_table(columns=cols, filter=pads.field("EXPOSURE").isin([int(e) for e in exps]))
-    s = s.to_pandas()
-    s = s[s.HSM_FLAG_STAR == 0]
-    med = s.groupby(["EXPOSURE", "CCD_NB"])[["HSM_T_STAR", "HSM_G1_STAR", "HSM_G2_STAR"]].median()
-    med["N_STAR"] = s.groupby(["EXPOSURE", "CCD_NB"]).size()
-    return med, float(s.HSM_RHO4_STAR.median())
-
-
-def moffat_beta(rho4, scale=0.187):
-    """Moffat beta whose HSM rho4 equals the stars' median rho4."""
-    betas = np.arange(1.8, 8.0, 0.05)
-    r = [galsim.hsm.FindAdaptiveMom(
-        galsim.Moffat(beta=b, fwhm=0.7).drawImage(nx=51, ny=51, scale=scale)).moments_rho4
-        for b in betas]
-    return float(np.interp(rho4, r[::-1], betas[::-1]))
-
-
-def psf_profile(beta, fwhm, g1, g2):
-    return galsim.Moffat(beta=beta, fwhm=fwhm).shear(g1=g1, g2=g2)
-
-
-def draw_psf(psf, local, size):
-    """PSF stamp on the CCD pixel grid, unit sum, centred on the central pixel."""
-    stamp = psf.drawImage(nx=size, ny=size, wcs=local).array
-    return stamp / stamp.sum()
-
-
 def hsm_sky(stamp, local):
     """HSM moments in the sky frame, as ShapePipe measures PSFs and stars."""
     return galsim.hsm.FindAdaptiveMom(
         galsim.Image(stamp, wcs=local), strict=False, use_sky_coords=True)
-
-
-def fit_psf(target, beta, local, size):
-    """Moffat FWHM and shear whose HSM T, g1, g2 match the stars' medians."""
-    T, g1t, g2t = target
-    fwhm, g1, g2 = 0.7, g1t, g2t
-    for _ in range(8):
-        m = hsm_sky(draw_psf(psf_profile(beta, fwhm, g1, g2), local, size), local)
-        fwhm *= np.sqrt(T / (2 * m.moments_sigma ** 2))
-        g1 += g1t - m.observed_shape.g1
-        g2 += g2t - m.observed_shape.g2
-    return fwhm, g1, g2
 
 
 def psfex_name(exp, ccd):
@@ -458,29 +407,12 @@ class CcdPsf:
             yield from (lw.toWorld(pixel_profile(st)) for st, lw in zip(stamps, locals_[c]))
 
 
-def ccd_target(targets, exp, ccd):
-    """(T, g1, g2, has_stars) for one CCD. A CCD with no v2 stars had no PSF
-    model in the data and so contributes no epoch to the shape measurement;
-    it is drawn with its exposure's median PSF and left out of the PSF
-    dictionary, which drops its epochs in ShapePipe as in the data."""
-    if (exp, ccd) in targets.index:
-        return (*targets.loc[(exp, ccd)].iloc[:3], True)
-    return (*targets.loc[exp].iloc[:, :3].median(), False)
-
-
-def ccd_psf(run, exp, ccd, inputs, gwcs, centre):
-    """This CCD's PSF under the run's `psf` config."""
+def ccd_psf(run, exp, ccd, centre):
+    """This CCD's real PSFEx model under the run's `psf` config."""
     cfg = run.cfg["psf"]
-    local = gwcs.local(centre)
-    size = run.cfg.get("psf_stamp", 51)
-    if cfg["model"] == "moffat":
-        target, beta = inputs
-        fwhm, pg1, pg2 = fit_psf(target[:3], beta, local, size)
-        psf = psf_profile(beta, fwhm, pg1, pg2)
-        row = {"PSF_BETA": beta, "PSF_FWHM": fwhm, "PSF_G1_IN": pg1, "PSF_G2_IN": pg2,
-               "STAR_T": target[0], "STAR_G1": target[1], "STAR_G2": target[2],
-               "HAS_STARS": target[3]}
-        return CcdPsf(draw_psf(psf, local, size), "auto", row, pixel=local.toImage(psf))
+    model = cfg.get("model", "psfex")
+    if model != "psfex":
+        raise ValueError(f"unsupported psf.model {model!r}; only 'psfex' is supported")
     hdul = psfex_in_sim_frame(read_psfex(cfg["psfex_models"], exp, ccd))
     path = run.shared / "psfex" / psfex_name(exp, ccd)
     path.parent.mkdir(exist_ok=True)
@@ -495,17 +427,6 @@ def ccd_psf(run, exp, ccd, inputs, gwcs, centre):
     if cfg.get("vary", True):
         return CcdPsf(stamp, "no_pixel", row, model=path)
     return CcdPsf(stamp, "no_pixel", row, pixel=pixel_profile(stamp))
-
-
-def psf_inputs(run, exps):
-    """Per-(exposure, CCD) inputs that ccd_psf needs beyond the CCD itself."""
-    if run.cfg["psf"]["model"] != "moffat":
-        return {(e, c): None for e in exps for c in range(N_CCD)}
-    targets, rho4 = star_targets(run, sorted({e for _, es in run.tiles.values() for e in es}))
-    beta = moffat_beta(rho4)
-    print(f"stars: median rho4 {rho4:.4f} -> Moffat beta {beta:.3f}", flush=True)
-    return {(e, c): (ccd_target(targets, int(e), c), beta)
-            for e in exps for c in range(N_CCD)}
 
 
 # --- exposures --------------------------------------------------------------
@@ -589,7 +510,7 @@ TRUTH = STARS = None  # set before the worker pool forks
 
 def draw_ccd(task):
     """Draw one CCD in every branch; write image, weight and flag arrays."""
-    run, exp, ccd, inputs = task
+    run, exp, ccd = task
     work = run.shared / "work" / run.work_id / exp
     with fits.open(run.exp_path(exp)) as f:
         real = f[ccd + 1]
@@ -605,7 +526,7 @@ def draw_ccd(task):
 
     centre = galsim.PositionD((CCD_NX + 1) / 2, (CCD_NY + 1) / 2)
     local = gwcs.local(centre)
-    psf = ccd_psf(run, exp, ccd, inputs, gwcs, centre)
+    psf = ccd_psf(run, exp, ccd, centre)
     shapes = _hsm_columns(_hsm_row(psf.stamp, hsm_sky(psf.stamp, local), local), "PSF")
 
     def on_ccd(table):
@@ -648,7 +569,7 @@ def draw_ccd(task):
     np.save(work / f"{ccd:02d}-weight.npy", weight)
     np.save(work / f"{ccd:02d}-flag.npy", flag)
     return {"EXPOSURE": int(exp), "CCD": ccd, "RMS": rms, "N_GAL": len(cand), "N_STAR": n_star,
-            "PSF_MODEL": run.cfg["psf"]["model"], **psf.row,
+            "PSF_MODEL": "psfex", **psf.row,
             "HEADER": header.tostring(), "VIGNET": psf.stamp, "SHAPES": shapes}
 
 
@@ -777,7 +698,7 @@ def finish(run):
         with open(path, "rb") as f:
             rows += pickle.load(f)
     psf_dict = {f"{r['EXPOSURE']}-{r['CCD']}": {"VIGNET": r["VIGNET"], "SHAPES": r["SHAPES"]}
-                for r in rows if r.get("HAS_STARS", True)}
+                for r in rows}
     tmp = Path(f"{run.cfg['psf_dict']}.{os.getpid()}.tmp")
     with open(tmp, "wb") as f:
         pickle.dump(psf_dict, f)
@@ -852,8 +773,7 @@ def main():
         exps = exps[args.shard[0]::args.shard[1]]
     todo = [e for e in exps if not done_exposure(run, e)]
     if todo:
-        inputs = psf_inputs(run, todo)
-        tasks = [(run, e, c, inputs[(e, c)]) for e in todo for c in range(N_CCD)]
+        tasks = [(run, e, c) for e in todo for c in range(N_CCD)]
         rows = {e: [] for e in todo}
         for r in parallel(draw_ccd, tasks, args.jobs):
             rows[f"{r['EXPOSURE']}"].append(r)

@@ -104,8 +104,7 @@ def kat(cfg, tile, jobs):
     twin.TRUTH = kat_truth(run, tile)
     twin.TRUTH.write(run.shared / "truth.fits", overwrite=True)
     twin.sky_rms = lambda data, good: 0.0
-    inputs = twin.psf_inputs(run, exps)
-    tasks = [(run, e, c, inputs[(e, c)]) for e in exps for c in range(twin.N_CCD)]
+    tasks = [(run, e, c) for e in exps for c in range(twin.N_CCD)]
     with Pool(jobs) as pool:
         rows = pool.map(twin.draw_ccd, tasks)
         pool.map(twin.assemble, [(run, e, [r for r in rows if r["EXPOSURE"] == int(e)])

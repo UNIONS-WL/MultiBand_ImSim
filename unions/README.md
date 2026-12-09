@@ -17,33 +17,21 @@ For each real exposure of the campaign and each of its 40 CCDs:
 - **Noise:** Gaussian, zero background, at the rms measured on the real CCD
   (mesh-median sky removed, 3σ-clipped std over good pixels). Seeded by
   exposure and CCD only, so every shear branch has the same noise.
-- **PSF** (`psf` in the config), drawn into the images and handed to
-  ShapePipe as the truth:
-  - `model: psfex` *(recommended)*: the PSFEx model ShapePipe fitted to the
-    real exposure's stars on that CCD (`psfex_models/<exp>.tar`, the exposure
-    PSF tar ShapePipe's `exp_persist` keeps), moved from the real CCD's pixel
-    frame (overscan included) to the trimmed one and written to
-    `{shared}/psfex/star_split_ratio_80-<exp>-<ccd>.psf`. It is evaluated by
-    ShapePipe's own `PSFExInterpolator.interpsfex`, so at the v2.0.0 stars it
-    reproduces the star catalogue's `HSM_*_PSF` exactly. Its basis holds the
-    pixel response (`PSF_SAMP = 1`), so galaxies are convolved with it and
-    drawn without another pixel. `vary: false` takes the model at the CCD
-    centre as the PSF everywhere on the CCD, so the dictionary stamp is exact
-    (the recommended isolated-grid baseline); `vary: true` (default) evaluates
-    it at each galaxy (0-based pixel, as ShapePipe's multi-epoch interpolation
-    does), and ShapePipe is then given the models in `{shared}/psfex/` or fits
-    PSFEx to simulated stars. Models failing ShapePipe's v2 gate (fewer than 22
-    accepted stars or χ² > 2) are still drawn; the CCD table records
-    `PSFEX_GATE`.
-  - `model: moffat` *(diagnostic only)*: an elliptical Moffat, constant over
-    the CCD in its pixel frame, whose HSM size T and ellipticity (g1, g2) at
-    the CCD centre, measured in the sky frame as ShapePipe measures them, equal
-    the median of that CCD's stars in the v2.0.0 star catalogue (`stars:` in
-    the config, `HSM_*_STAR`, `HSM_FLAG_STAR == 0`). One Moffat β for the
-    campaign is matched to the stars' median `HSM_RHO4_STAR`, drawn with the
-    pixel response. Relative to real v2.0.0 PSFEx stamps, Moffat shifts bright
-    paired `m_1` by `−1.45 ± 0.19 × 10⁻³` (7.6σ), so prefer `psfex` for both
-    blended and isolated runs.
+- **PSF** (`psf` in the config): the PSFEx model ShapePipe fitted to the
+  real exposure's stars on that CCD (`psfex_models/<exp>.tar`, the exposure
+  PSF tar ShapePipe's `exp_persist` keeps), moved from the real CCD's pixel
+  frame (overscan included) to the trimmed one and written to
+  `{shared}/psfex/star_split_ratio_80-<exp>-<ccd>.psf`. It is evaluated by
+  ShapePipe's own `PSFExInterpolator.interpsfex`, so at the v2.0.0 stars it
+  reproduces the star catalogue's `HSM_*_PSF` exactly. Its basis holds the
+  pixel response (`PSF_SAMP = 1`), so galaxies are convolved with it and
+  drawn without another pixel. `vary: false` takes the model at the CCD
+  centre as the PSF everywhere on the CCD, so the dictionary stamp is exact
+  (the isolated-grid baseline); `vary: true` (default) evaluates it at each
+  galaxy (0-based pixel, as ShapePipe's multi-epoch interpolation does), and
+  ShapePipe is then given `{shared}/psfex/` or fits PSFEx to simulated stars.
+  Models failing ShapePipe's v2 gate (fewer than 22 accepted stars or χ² > 2)
+  are still drawn; the CCD table records `PSFEX_GATE`.
 - **Galaxies** (`layout`), each built by MultiBand_ImSim's own
   `_build_galaxy_model` (`modules/ImSimObject.py`): Sérsic n, half-light
   radius √q·Re, axis ratio q, truncated at 5 half-light radii with the
@@ -122,10 +110,9 @@ srun ... python tests/check_campaign.py unions/examples/grid_psfex.yaml
 
 ## Example configs (`unions/examples/`)
 
-The three starter configs form a ladder on the same campaign, noise, and shears:
+The two starter configs run on the same campaign, noise, and shears:
 
 | config | galaxies | PSF | what its m covers |
 |---|---|---|---|
 | `blended_psfex.yaml` | SKiLLS positions, r 15–27, + TRILEGAL stars | spatially varying v2.0.0 PSFEx (`vary: true`), ShapePipe fits PSFEx to simulated stars | fiducial calibration: shape measurement, selection, blending, faint background, and PSF-model error |
 | `grid_psfex.yaml` | 10″ lattice, r 18.5–26 | v2.0.0 PSFEx stamp at each CCD centre (`vary: false`), handed as truth via `psf_dict` | isolated-galaxy baseline with the real PSF profile |
-| `grid_moffat.yaml` | 10″ lattice, r 18.5–26 | CCD-matched Moffat, handed as truth via `psf_dict` | diagnostic only (Moffat shifts bright paired `m_1` by `−1.45 ± 0.19 × 10⁻³` relative to real PSFEx) |

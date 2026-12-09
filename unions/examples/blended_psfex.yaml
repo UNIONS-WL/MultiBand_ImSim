@@ -38,12 +38,9 @@ output_root: /scratch/cdaley/imsim/sims
 sim_num: 1-blended
 psf_dict: /scratch/cdaley/imsim/sims/psf_dict_skills_1-blended.pickle
 
-# PSF drawn into the images and handed to ShapePipe as the truth (README.md):
-#   model: moffat   a Moffat per CCD matched to the CCD's v2.0.0 stars
-#   model: psfex    the PSFEx model ShapePipe fitted to the real exposure, read
-#                   from psfex_models/<exp>.tar (ShapePipe's persisted exposure
-#                   PSF products); vary: false takes the model at the CCD centre
-#                   everywhere on the CCD, vary: true evaluates it at each galaxy
+# PSFEx model ShapePipe fitted to each real exposure (`psfex_models/<exp>.tar`).
+# `vary: true` evaluates it at each galaxy/star; `vary: false` evaluates it at
+# each CCD centre (exact match to `psf_dict`).
 psf:
   model: psfex
   psfex_models: /scratch/cdaley/imsim/inputs/exp_psf
