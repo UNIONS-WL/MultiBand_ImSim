@@ -1,8 +1,9 @@
 # UNIONS twin image simulations
 
 `unions/` simulates a real UNIONS ShapePipe campaign with known shear, for
-measuring the multiplicative shear bias m. One config file (`config.yaml`)
-describes a run completely; `twin.py` builds it.
+measuring the multiplicative shear bias m. One YAML config (see
+`unions/examples/`) describes a run completely; `unions/twin.py` (`unions-twin`)
+builds it.
 
 ## What is simulated
 
@@ -104,31 +105,27 @@ module load apptainer
 SIF=/project/rrg-kyi/cdaley/unions/containers/sp_validation-develop.sif
 srun --jobid=<allocation> --overlap -n 1 -c 64 \
     apptainer exec --bind /scratch,/project $SIF \
-    env OMP_NUM_THREADS=1 unions-twin unions/config.yaml -j 64
+    env OMP_NUM_THREADS=1 unions-twin unions/examples/blended_psfex.yaml -j 64
 ```
 
 `--tiles 205.239 206.239` builds only those tiles and the exposures they
 coadd. A run skips exposures and tiles that already exist, so a subset run
 followed by a full run builds each product once.
 
-Known-answer checks of a built run:
+Unit tests (self-contained, no campaign data required) and known-answer checks
+of a built run live under `tests/`:
 
 ```bash
-srun ... python -m unions.checks unions/config.yaml
+pytest
+srun ... python tests/check_campaign.py unions/examples/grid_psfex.yaml
 ```
 
-## What an m from these sims covers
+## Example configs (`unions/examples/`)
 
-The configs are rungs of one ladder on the same campaign, noise and shears,
-each changing one ingredient:
+The three starter configs form a ladder on the same campaign, noise, and shears:
 
 | config | galaxies | PSF | what its m covers |
 |---|---|---|---|
-| `config.yaml` | lattice, r 18.5–26 | Moffat per CCD, true PSF given | shape measurement and selection on isolated galaxies |
-| `config_psfex.yaml` | same galaxies | real PSFEx model at the CCD centre, given | + the real PSF's profile |
-| `config_psfex_vary.yaml` | same galaxies | real PSFEx model at each galaxy, given | + its variation across the CCD |
-| `config_blended.yaml` | SKiLLS positions, r 15–27, + TRILEGAL stars | as above, but ShapePipe fits PSFEx to the simulated stars | + blending, undetected galaxies, PSF-model error |
-| `config_grid2_blended.yaml` | as `config_blended.yaml`, on run 2's 25 rung tiles | as above | as above, at run 2's depth and seeing |
-
-The three lattice rungs share galaxies and noise object by object, so their
-differences in m can be measured on matched objects with little noise.
+| `blended_psfex.yaml` | SKiLLS positions, r 15–27, + TRILEGAL stars | spatially varying v2.0.0 PSFEx (`vary: true`), ShapePipe fits PSFEx to simulated stars | fiducial calibration: shape measurement, selection, blending, faint background, and PSF-model error |
+| `grid_psfex.yaml` | 10″ lattice, r 18.5–26 | v2.0.0 PSFEx stamp at each CCD centre (`vary: false`), handed as truth via `psf_dict` | isolated-galaxy baseline with the real PSF profile |
+| `grid_moffat.yaml` | 10″ lattice, r 18.5–26 | CCD-matched Moffat, handed as truth via `psf_dict` | diagnostic only (Moffat shifts bright paired `m_1` by `−1.45 ± 0.19 × 10⁻³` relative to real PSFEx) |

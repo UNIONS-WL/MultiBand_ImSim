@@ -1,6 +1,6 @@
-"""Known-answer checks of the UNIONS twin.
+"""Known-answer checks of the UNIONS twin against a staged campaign.
 
-    python -m unions.checks unions/config.yaml [--tile 205.239] [-j N]
+    python tests/check_campaign.py unions/examples/grid_psfex.yaml [--tile 205.239] [-j N]
 
 1. Astrometry and photometry: the production code (twin.draw_ccd, assemble,
    coadd) is run noise-free on one tile's exposures with a sparse truth of
