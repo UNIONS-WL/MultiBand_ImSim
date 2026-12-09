@@ -9,9 +9,6 @@
 # which exposures each tile coadds.
 campaign_dir: /scratch/cdaley/sp-staging/fir-b0269
 
-# v2.0.0 star catalogue (HATS parquet dataset): per-CCD PSF size and shape.
-stars: /project/rrg-kyi/cdaley/unions/data/v2.x/v2.0.0/catalogs/stars/dataset
-
 # SKiLLS input galaxies; mag_column is used as CFHT r.
 skills: /scratch/cdaley/imsim/inputs/skills/galaxies/skills_v07Ds_input_part*.feather
 mag_column: r_SDSS_apparent_corr

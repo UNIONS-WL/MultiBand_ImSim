@@ -18,31 +18,31 @@ For each real exposure of the campaign and each of its 40 CCDs:
   exposure and CCD only, so every shear branch has the same noise.
 - **PSF** (`psf` in the config), drawn into the images and handed to
   ShapePipe as the truth:
-  - `model: moffat`: an elliptical Moffat, constant over the CCD in its pixel
-    frame, whose HSM size T and ellipticity (g1, g2) at the CCD centre,
-    measured in the sky frame as ShapePipe measures them, equal the median of
-    that CCD's stars in the v2.0.0 star catalogue (`HSM_*_STAR`,
-    `HSM_FLAG_STAR == 0`). Being constant in pixels, the one dictionary stamp
-    is the PSF at every position on the CCD; on the sky it varies with the
-    WCS's local distortion (≤ 0.8 % in scale, ≤ 0.004 in shear between a CCD's
-    centre and corners). One Moffat β for the campaign, chosen so the Moffat's
-    HSM radial fourth moment ρ4 equals the stars' median `HSM_RHO4_STAR`.
-    Drawn with the pixel response.
-  - `model: psfex`: the PSFEx model ShapePipe fitted to the real exposure's
-    stars on that CCD (`psfex_models/<exp>.tar`, the exposure PSF tar
-    ShapePipe's `exp_persist` keeps), moved from the real CCD's pixel frame
-    (overscan included) to the trimmed one and written to
+  - `model: psfex` *(recommended)*: the PSFEx model ShapePipe fitted to the
+    real exposure's stars on that CCD (`psfex_models/<exp>.tar`, the exposure
+    PSF tar ShapePipe's `exp_persist` keeps), moved from the real CCD's pixel
+    frame (overscan included) to the trimmed one and written to
     `{shared}/psfex/star_split_ratio_80-<exp>-<ccd>.psf`. It is evaluated by
     ShapePipe's own `PSFExInterpolator.interpsfex`, so at the v2.0.0 stars it
     reproduces the star catalogue's `HSM_*_PSF` exactly. Its basis holds the
     pixel response (`PSF_SAMP = 1`), so galaxies are convolved with it and
     drawn without another pixel. `vary: false` takes the model at the CCD
-    centre as the PSF everywhere on the CCD, so the dictionary stamp is exact;
-    `vary: true` evaluates it at each galaxy (0-based pixel, as ShapePipe's
-    multi-epoch interpolation does), and ShapePipe is then given the models in
-    `{shared}/psfex/` instead of the dictionary. Models failing ShapePipe's v2
-    gate (fewer than 22 accepted stars or χ² > 2) are still drawn; the CCD
-    table records `PSFEX_GATE`.
+    centre as the PSF everywhere on the CCD, so the dictionary stamp is exact
+    (the recommended isolated-grid baseline); `vary: true` (default) evaluates
+    it at each galaxy (0-based pixel, as ShapePipe's multi-epoch interpolation
+    does), and ShapePipe is then given the models in `{shared}/psfex/` or fits
+    PSFEx to simulated stars. Models failing ShapePipe's v2 gate (fewer than 22
+    accepted stars or χ² > 2) are still drawn; the CCD table records
+    `PSFEX_GATE`.
+  - `model: moffat` *(diagnostic only)*: an elliptical Moffat, constant over
+    the CCD in its pixel frame, whose HSM size T and ellipticity (g1, g2) at
+    the CCD centre, measured in the sky frame as ShapePipe measures them, equal
+    the median of that CCD's stars in the v2.0.0 star catalogue (`stars:` in
+    the config, `HSM_*_STAR`, `HSM_FLAG_STAR == 0`). One Moffat β for the
+    campaign is matched to the stars' median `HSM_RHO4_STAR`, drawn with the
+    pixel response. Relative to real v2.0.0 PSFEx stamps, Moffat shifts bright
+    paired `m_1` by `−1.45 ± 0.19 × 10⁻³` (7.6σ), so prefer `psfex` for both
+    blended and isolated runs.
 - **Galaxies** (`layout`), each built by MultiBand_ImSim's own
   `_build_galaxy_model` (`modules/ImSimObject.py`): Sérsic n, half-light
   radius √q·Re, axis ratio q, truncated at 5 half-light radii with the

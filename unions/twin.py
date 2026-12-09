@@ -472,7 +472,7 @@ def ccd_psf(run, exp, ccd, inputs, gwcs, centre):
     """This CCD's PSF under the run's `psf` config."""
     cfg = run.cfg["psf"]
     local = gwcs.local(centre)
-    size = run.cfg["psf_stamp"]
+    size = run.cfg.get("psf_stamp", 51)
     if cfg["model"] == "moffat":
         target, beta = inputs
         fwhm, pg1, pg2 = fit_psf(target[:3], beta, local, size)
@@ -492,7 +492,7 @@ def ccd_psf(run, exp, ccd, inputs, gwcs, centre):
     row = {"PSFEX_ACCEPTED": h["ACCEPTED"], "PSFEX_CHI2": h["CHI2"],
            "PSFEX_GATE": h["ACCEPTED"] >= PSFEX_STAR_THRESH and h["CHI2"] <= PSFEX_CHI2_THRESH}
     stamp = psfex_stamps(path, [centre.x - 1], [centre.y - 1])[0]
-    if cfg["vary"]:
+    if cfg.get("vary", True):
         return CcdPsf(stamp, "no_pixel", row, model=path)
     return CcdPsf(stamp, "no_pixel", row, pixel=pixel_profile(stamp))
 
