@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multiband-imsim"
+version = "0.1.0"
+description = "SKiLLS / UNIONS multi-band and twin image simulations"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "astropy",
+    "galsim",
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "pyyaml",
+    "scipy",
+]
+
+[project.scripts]
+unions-twin = "unions.twin:main"
+
+[tool.setuptools.packages.find]
+include = ["modules*", "unions*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
