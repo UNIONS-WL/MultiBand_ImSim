@@ -41,7 +41,7 @@ import yaml
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS, FITSFixedWarning
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, cKDTree
 from shapepipe.modules.psfex_interp_package.psfex_interp import (
     PSFExInterpolator,
     _hsm_columns,
@@ -307,29 +307,147 @@ def make_truth(run):
     )
 
 
+def _load_star_catalogues(cfg):
+    """Load one or more TRILEGAL star catalogues filtered to ``cfg['mag_range']``.
+
+    Returns a list of ``(name, native_density_per_deg2, DataFrame)`` tuples
+    sorted by ``native_density_per_deg2``.
+    """
+    raw = cfg.get("catalogues")
+    if raw is None:
+        raw = [cfg["catalogue"]]
+    elif isinstance(raw, str):
+        raw = [raw]
+    paths = []
+    for entry in raw:
+        matched = sorted(glob.glob(str(entry)))
+        paths.extend(matched if matched else [str(entry)])
+    if not paths:
+        raise ValueError("star_population matched no catalogues")
+    lo_m, hi_m = cfg["mag_range"]
+    cats = []
+    for p in paths:
+        df = feather.read_table(p).to_pandas()
+        m_area = re.search(r"_([\d.]+)deg2_", Path(p).name)
+        if not m_area:
+            raise ValueError(f"Cannot parse area in deg^2 from star catalogue name: {p}")
+        area = float(m_area.group(1))
+        df = df[(df["r"] >= lo_m) & (df["r"] < hi_m)]
+        cats.append((Path(p).name, len(df) / area, df))
+    cats.sort(key=lambda item: item[1])
+    return cats
+
+
+def _sample_tile_densities(spec, n_tiles, rng):
+    """Draw ``n_tiles`` stellar densities (stars / deg^2) from ``spec``."""
+    if np.ndim(spec) == 0:
+        return np.full(n_tiles, float(spec), dtype=float)
+    vals = np.sort(np.asarray(spec, dtype=float))
+    if vals.size == 0 or np.any(vals < 0):
+        raise ValueError(f"tile_density_per_deg2 must be non-negative, got {spec!r}")
+    if vals.size == 1:
+        return np.full(n_tiles, float(vals[0]), dtype=float)
+    knots = np.linspace(0.0, 1.0, vals.size)
+    return np.interp(rng.uniform(0.0, 1.0, size=n_tiles), knots, vals)
+
+
 def make_stars(run):
-    """Input stars (`star_population:` in the config): a stellar population catalogue
-    without positions (SKiLLS's TRILEGAL files, `..._<N>deg2_...`), placed
-    uniformly at random over the exposures at the catalogue's density, each star
-    a catalogue row drawn at random, in `mag_range` of the catalogue's r."""
+    """Input stars (`star_population:` in the config).
+
+    With a single ``catalogue:`` and no ``tile_density_per_deg2:``, places stars
+    uniformly at random over the exposures at the catalogue's native density.
+    With ``tile_density_per_deg2:`` (a scalar or quantile sequence, paired with
+    ``catalogue:`` or ``catalogues:``), draws one stellar density per tile from
+    that distribution, thins a uniform Poisson process on each tile's Voronoi
+    cell to hit that density exactly, and draws each tile's magnitudes from the
+    catalogue whose native density is closest to the tile's drawn density.
+    """
     cfg = run.cfg["star_population"]
-    cat = feather.read_table(cfg["catalogue"]).to_pandas()
-    area = float(re.search(r"_([\d.]+)deg2_", Path(cfg["catalogue"]).name).group(1))
-    cat = cat[(cat["r"] >= cfg["mag_range"][0]) & (cat["r"] < cfg["mag_range"][1])]
-    lat, *_ = footprint(run, 1 / 3600)
+    cats = _load_star_catalogues(cfg)
+    lat, walls, *_ = footprint(run, 1 / 3600)
     hulls, lo, hi = exposure_hulls(run, lat)
     box = np.prod(hi - lo) / 3600 ** 2  # deg^2, tangent plane
     rng = np.random.default_rng([run.cfg["seed"], 1])
-    n = rng.poisson(len(cat) / area * box)
-    x, y = rng.uniform(lo[0], hi[0], n), rng.uniform(lo[1], hi[1], n)
-    ra, dec = lat.all_pix2world(x, y, 1)
+
+    density_spec = cfg.get("tile_density_per_deg2")
+    if density_spec is None:
+        if len(cats) != 1:
+            raise ValueError(
+                "star_population with multiple catalogues requires tile_density_per_deg2"
+            )
+        name, dens, cat = cats[0]
+        n = rng.poisson(dens * box)
+        x, y = rng.uniform(lo[0], hi[0], n), rng.uniform(lo[1], hi[1], n)
+        ra, dec = lat.all_pix2world(x, y, 1)
+        on = in_hulls(hulls, x, y)
+        pick = cat.iloc[rng.choice(len(cat), size=on.sum())]
+        mag = pick["r"].to_numpy()
+        return Table(
+            {
+                "ID": np.arange(on.sum()),
+                "RA": ra[on],
+                "DEC": dec[on],
+                "CATALOGUE_INDEX": pick["index"].to_numpy().astype(np.int64),
+                "MAG_R": mag,
+                "FLUX_ZP30": 10 ** (-0.4 * (mag - 30)),
+                "TILE_DENSITY": np.full(on.sum(), dens, dtype=np.float64),
+            },
+            meta={"CATALOG": name, "SEED": run.cfg["seed"]},
+        )
+
+    tile_names = sorted(walls)
+    tile_centres_sky = np.array([
+        walls[t][0].all_pix2world([[walls[t][1] / 2.0, walls[t][2] / 2.0]], 1)[0]
+        for t in tile_names
+    ])
+    tile_xy = lat.all_world2pix(tile_centres_sky, 1)
+    tile_dens = _sample_tile_densities(density_spec, len(tile_names), rng)
+    rho_max = float(tile_dens.max())
+
+    n_cand = rng.poisson(rho_max * box) if rho_max > 0 else 0
+    x, y = rng.uniform(lo[0], hi[0], n_cand), rng.uniform(lo[1], hi[1], n_cand)
     on = in_hulls(hulls, x, y)
-    pick = cat.iloc[rng.choice(len(cat), size=on.sum())]
-    mag = pick["r"].to_numpy()
-    return Table({"ID": np.arange(on.sum()), "RA": ra[on], "DEC": dec[on],
-                  "CATALOGUE_INDEX": pick["index"].to_numpy().astype(np.int64),
-                  "MAG_R": mag, "FLUX_ZP30": 10 ** (-0.4 * (mag - 30))},
-                 meta={"CATALOG": Path(cfg["catalogue"]).name, "SEED": run.cfg["seed"]})
+    x, y = x[on], y[on]
+
+    if len(x):
+        _, tile_idx = cKDTree(tile_xy).query(np.column_stack((x, y)), k=1)
+        keep = rng.uniform(0.0, 1.0, size=len(x)) < (tile_dens[tile_idx] / rho_max)
+        x, y, tile_idx = x[keep], y[keep], tile_idx[keep]
+    else:
+        tile_idx = np.empty(0, dtype=np.int64)
+
+    n_keep = len(x)
+    ra, dec = lat.all_pix2world(x, y, 1) if n_keep else (np.empty(0), np.empty(0))
+    native_dens = np.array([c[1] for c in cats], dtype=float)
+    cat_for_tile = np.argmin(np.abs(tile_dens[:, None] - native_dens[None, :]), axis=1)
+
+    mag = np.empty(n_keep, dtype=np.float64)
+    cat_idx = np.empty(n_keep, dtype=np.int64)
+    star_tile_dens = tile_dens[tile_idx] if n_keep else np.empty(0, dtype=np.float64)
+    for ci, (_, _, df) in enumerate(cats):
+        mask = (cat_for_tile[tile_idx] == ci) if n_keep else np.zeros(0, dtype=bool)
+        m_n = int(mask.sum())
+        if m_n:
+            pick = df.iloc[rng.choice(len(df), size=m_n)]
+            mag[mask] = pick["r"].to_numpy()
+            cat_idx[mask] = pick["index"].to_numpy().astype(np.int64)
+
+    return Table(
+        {
+            "ID": np.arange(n_keep),
+            "RA": ra,
+            "DEC": dec,
+            "CATALOGUE_INDEX": cat_idx,
+            "MAG_R": mag,
+            "FLUX_ZP30": 10 ** (-0.4 * (mag - 30)),
+            "TILE_DENSITY": star_tile_dens,
+        },
+        meta={
+            "CATALOG": ",".join(c[0] for c in cats),
+            "SEED": run.cfg["seed"],
+            "RHOMEAN": float(tile_dens.mean()),
+        },
+    )
 
 
 # --- PSF --------------------------------------------------------------------
@@ -739,6 +857,8 @@ def finish(run):
         cat = sim / "catalogues" / "input"
         cat.mkdir(parents=True, exist_ok=True)
         link(run.shared / "truth.fits", cat / "truth.fits")
+        if (run.shared / "stars.fits").exists():
+            link(run.shared / "stars.fits", cat / "stars.fits")
 
 
 def main():

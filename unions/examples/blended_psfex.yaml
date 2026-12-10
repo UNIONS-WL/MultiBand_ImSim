@@ -18,12 +18,18 @@ mag_range: [15.0, 27.0]
 # moved onto the campaign with separations kept.
 layout: skills
 
-# Stars: SKiLLS's TRILEGAL population at the pointing nearest the campaign's
-# galactic latitude (fir-b0269: b = +25, l = 191; this file: b = +28, l = 229),
-# uniformly placed at its density. Brighter stars are masked in the data.
+# Stars: per-tile stellar density drawn from the UNIONS v2.0.0 footprint
+# distribution (17.5 <= r < 26, mean ~10.7k/deg^2, median ~9.7k/deg^2), drawing
+# magnitudes from the nearest-density non-bulge SKiLLS TRILEGAL catalogue.
 star_population:
-  catalogue: /scratch/cdaley/imsim/inputs/skills/stars/stars/trilegal_9band_135.0_0.0_10deg2_default.feather
+  catalogues:
+    - /scratch/cdaley/imsim/inputs/skills/stars/stars/trilegal_9band_45.0_-31.0_10deg2_default.feather
+    - /scratch/cdaley/imsim/inputs/skills/stars/stars/trilegal_9band_10.0_-31.0_10deg2_default.feather
+    - /scratch/cdaley/imsim/inputs/skills/stars/stars/trilegal_9band_180.0_0.0_10deg2_default.feather
+    - /scratch/cdaley/imsim/inputs/skills/stars/stars/trilegal_9band_-25.0_-31.0_10deg2_default.feather
+    - /scratch/cdaley/imsim/inputs/skills/stars/stars/trilegal_9band_135.0_0.0_10deg2_default.feather
   mag_range: [17.5, 26.0]
+  tile_density_per_deg2: [5800, 6400, 7000, 7900, 9050, 10400, 12100, 14100, 15900, 18200]
 
 # Shear branches: name 1{z,p,m}2{z,p,m} gives (g1, g2) in units of `shear`.
 shear: 0.025
