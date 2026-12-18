@@ -18,7 +18,7 @@ module load apptainer/1.4.5
 exec unshare -n -U --map-current-user --keep-caps bash -c '
 set -euo pipefail
 ip link set lo up; echo "interfaces: $(ip -br addr | tr "\n" " ") routes: [$(ip route)]"
-export APPTAINERENV_OMP_NUM_THREADS=1 APPTAINERENV_OPENBLAS_NUM_THREADS=1 APPTAINERENV_MKL_NUM_THREADS=1
+export APPTAINERENV_OMP_NUM_THREADS=1 APPTAINERENV_OPENBLAS_NUM_THREADS=1 APPTAINERENV_MKL_NUM_THREADS=1 APPTAINERENV_SLURM_JOB_ID=${SLURM_JOB_ID:-}
 sim() { APPTAINERENV_PYTHONPATH=$C/wt-imsim-dark:$C/wt-sp-dark/src$1 apptainer exec --cleanenv --bind /project,/scratch,/localscratch --bind $SLURM_TMPDIR $W/image "${@:2}"; }
 [ -d $W/image ] || APPTAINER_TMPDIR=$W APPTAINER_CACHEDIR=$W apptainer build --sandbox $W/image $C/../containers/sp_validation-develop.sif > /dev/null 2>&1
 sim "" python $C/wt-imsim-dark/unions/dark/setup.py $B $W $todo

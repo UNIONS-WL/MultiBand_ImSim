@@ -74,7 +74,8 @@ def tile(t):
     (out / f"tiles/{t}.DONE").write_text(close(tmp, dst) + "\n"); return f"{t} done, rows {n}"
 if __name__ == "__main__":
     (w / "psf-tmp").mkdir(exist_ok=True)
-    with Pool(nproc) as p: PSF = pd.concat([q for q in p.map(psf, sorted({re.search(r"-(\d+)-\d+\.psf", q).group(1) for q in glob.glob(f"{SH}/psfex/*.psf")}), chunksize=1) if q is not None], ignore_index=True)
+    with Pool(nproc) as p: psf_parts = [q for q in p.map(psf, sorted({re.search(r"-(\d+)-\d+\.psf", q).group(1) for q in glob.glob(f"{SH}/psfex/*.psf")}), chunksize=1) if q is not None]
+    PSF = pd.concat(psf_parts, ignore_index=True) if psf_parts else pd.DataFrame(columns=["EXPOSURE"])
     with Pool(min(nproc, 20)) as p:
         for r in p.imap_unordered(tile, tiles): print(r, flush=True)
     dst = out / f"blocks/{b:02d}-{os.environ.get('SLURM_JOB_ID')}.tar"; tmp = Path(f"{dst}.tmp")
