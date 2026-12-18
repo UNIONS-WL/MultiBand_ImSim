@@ -231,11 +231,14 @@ def in_hulls(hulls, x, y):
 def transplant(run, ra, dec):
     """Move sky positions from their own patch onto the campaign: the offsets
     in the tangent plane at the patch centre become offsets in the tangent
-    plane at the campaign centre, so separations are kept. Returns the moved
-    (ra, dec) and which of them fall on the exposures."""
+    plane at the campaign centre, so separations are kept. `patch_centre:`
+    ([ra, dec], deg) names the point of the patch that lands on the campaign
+    centre; the default is the middle of the patch. Returns the moved (ra, dec)
+    and which of them fall on the exposures."""
     lat, *_ = footprint(run, 1 / 3600)
     src = lat.deepcopy()
-    src.wcs.crval = [0.5 * (ra.min() + ra.max()), 0.5 * (dec.min() + dec.max())]
+    src.wcs.crval = run.cfg.get("patch_centre") or [
+        0.5 * (ra.min() + ra.max()), 0.5 * (dec.min() + dec.max())]
     x, y = src.all_world2pix(ra, dec, 1)
     ra2, dec2 = lat.all_pix2world(x, y, 1)
     hulls, *_ = exposure_hulls(run, lat)
@@ -535,13 +538,48 @@ class CcdPsf:
             yield from (lw.toWorld(pixel_profile(st)) for st, lw in zip(stamps, locals_[c]))
 
 
+def passes_gate(header):
+    """Whether ShapePipe's v2 gate accepts a PSFEx model, from its header."""
+    return header["ACCEPTED"] >= PSFEX_STAR_THRESH and header["CHI2"] <= PSFEX_CHI2_THRESH
+
+
+def gated_psfex(run, exp, ccd):
+    """The PSFEx model of `ccd`, or of the nearest CCD of the exposure whose
+    model passes the gate when its own is missing or fails. Returns (model, CCD
+    it was fitted on)."""
+    source = run.cfg["psf"]["psfex_models"]
+    with tarfile.open(Path(source) / f"{int(exp)}.tar") as t:
+        have = set(t.getnames())
+    if psfex_name(exp, ccd) in have:
+        hdul = read_psfex(source, exp, ccd)
+        if passes_gate(hdul[1].header):
+            return hdul, ccd
+    with fits.open(run.exp_path(exp)) as f:
+        centres = np.array([WCS(ccd_header(f[c + 1].header)).all_pix2world(
+            [[CCD_NX / 2, CCD_NY / 2]], 1)[0] for c in range(N_CCD)])
+    d = centres - centres[ccd]
+    d[:, 0] *= np.cos(np.radians(centres[ccd, 1]))
+    for c in np.argsort(np.hypot(*d.T), kind="stable"):
+        if psfex_name(exp, c) in have:
+            hdul = read_psfex(source, exp, c)
+            if passes_gate(hdul[1].header):
+                return hdul, int(c)
+    raise ValueError(f"exposure {exp}: no CCD has a PSFEx model that passes the gate")
+
+
 def ccd_psf(run, exp, ccd, centre):
-    """This CCD's real PSFEx model under the run's `psf` config."""
+    """This CCD's real PSFEx model under the run's `psf` config. With
+    `nearest_passing: true`, a CCD whose model is missing or fails the gate
+    takes the nearest passing CCD's (`gated_psfex`)."""
     cfg = run.cfg["psf"]
     model = cfg.get("model", "psfex")
     if model != "psfex":
         raise ValueError(f"unsupported psf.model {model!r}; only 'psfex' is supported")
-    hdul = psfex_in_sim_frame(read_psfex(cfg["psfex_models"], exp, ccd))
+    if cfg.get("nearest_passing"):
+        hdul, source_ccd = gated_psfex(run, exp, ccd)
+    else:
+        hdul, source_ccd = read_psfex(cfg["psfex_models"], exp, ccd), ccd
+    hdul = psfex_in_sim_frame(hdul)
     path = run.shared / "psfex" / psfex_name(exp, ccd)
     path.parent.mkdir(exist_ok=True)
     if not path.exists():
@@ -550,7 +588,7 @@ def ccd_psf(run, exp, ccd, centre):
         os.replace(tmp, path)
     h = hdul[1].header
     row = {"PSFEX_ACCEPTED": h["ACCEPTED"], "PSFEX_CHI2": h["CHI2"],
-           "PSFEX_GATE": h["ACCEPTED"] >= PSFEX_STAR_THRESH and h["CHI2"] <= PSFEX_CHI2_THRESH}
+           "PSFEX_GATE": passes_gate(h), "PSFEX_CCD": source_ccd}
     stamp = psfex_stamps(path, [centre.x - 1], [centre.y - 1])[0]
     if cfg.get("vary", True):
         return CcdPsf(stamp, "no_pixel", row, model=path)
