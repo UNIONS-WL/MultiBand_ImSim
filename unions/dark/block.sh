@@ -27,6 +27,7 @@ echo "$(date -u +%T) drawn"; du -sh $W/sims
 export SP_PROFILE=fir SP_SNAKEMAKE_ENV=/scratch/cdaley/v2-1-0-edge/venv SP_ALLOC_SHARE=4
 for a in 1p2z 1m2z 1z2p 1z2m; do
   ( rc=0; $C/wt-sp-dark/workflow/bin/sp run --in-allocation -c $W/$a.yaml > $W/$a.log 2>&1 || rc=$?; echo "$(date -u +%T) $a exit $rc"; [ $rc = 0 ] || tail -30 $W/$a.log ) &
+  sleep 3
 done; wait; df -h $SLURM_TMPDIR | tail -1
 sim :$C/wt-spv-dark/src:$C/wt-csu-dark python $C/wt-imsim-dark/unions/dark/pack.py $B $W $OUT $N $todo
 echo "$(date -u +%FT%TZ) block $B finished"'
