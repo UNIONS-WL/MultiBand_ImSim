@@ -13,7 +13,7 @@ for n in names:
 ARMS = ["1p2z", "1m2z", "1z2p", "1z2m"]; num = f"dark{b:02d}"
 yaml.safe_dump(dict(
     campaign_dir=str(w / "campaign"), skills=S + "/skills_v07Ds_input_part*.feather", mag_column="r_SDSS_apparent_corr", mag_range=[15.0, 27.0], layout="skills",
-    patch_centre=[212.9 + 2.3 * (b % 5), -3.4 + 2.25 * (b // 5)],          # 5 x 4 blocks over the SKiLLS patch, RA 211.5-223.5, Dec -4.5-4.5
+    patch_centre=[round(215.3 + 1.1 * (b % 5), 2), round(-2.95 + 1.9 * (b // 5), 2)],  # 5 x 4 inside SKiLLS [211.5,223.5]x[-4.5,4.5] with >=0.54 deg margin for high-Dec shear
     star_population=dict(catalogues=[f"{S}/stars/trilegal_9band_{q}_10deg2_default.feather" for q in ("45.0_-31.0", "10.0_-31.0", "180.0_0.0", "-25.0_-31.0", "135.0_0.0")],
                          mag_range=[17.5, 26.0], tile_density_per_deg2=[5800, 6400, 7000, 7900, 9050, 10400, 12100, 14100, 15900, 18200]),
     shear=0.025, branches=ARMS, seed=100 + b, output_root=str(w / "sims"), sim_num=num, psf_dict=str(w / "psf_dict.pickle"),
