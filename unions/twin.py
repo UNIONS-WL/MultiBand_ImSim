@@ -727,7 +727,7 @@ def draw_ccd(task):
                 stars[overlap] += st[overlap]
 
     # the same in every branch: noise, and the stars
-    common = np.random.default_rng([run.cfg["seed"], int(exp), ccd]).normal(
+    common = np.random.default_rng([run.cfg.get("noise_seed", run.cfg["seed"]), int(exp), ccd]).normal(
         0.0, rms, (CCD_NY, CCD_NX)).astype(np.float32) + stars.array
     work.mkdir(parents=True, exist_ok=True)
     for b in run.branches:
