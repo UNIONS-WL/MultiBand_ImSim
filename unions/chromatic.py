@@ -7,7 +7,7 @@ wide-field-corrector optics tensor fitted on 716 real UNIONS exposures, and
 Maunakea refraction toward the zenith at the exposure's airmass and parallactic
 angle. The PSFEx model stands for the PSF at the reference wavelength 644.20 nm.
 
-With `chromatic: {draw: false}` the spectra and truth_sed.parquet are written but
+With `chromatic: {draw: false}` the spectra and truth_sed.npz are written but
 every object is drawn through the colour-blind PSF, for the colour-off half of a pair.
 
 This is narcissus's `SpectralPsf` (narcissus.images.psf.chromatic, branch
@@ -17,7 +17,7 @@ SDSS ugriz magnitudes at the true redshift, star spectra the Pickles template
 nearest in SDSS ugri colour, both read from data/chromatic_lut.npz
 (`unions.make_chromatic_lut`). Each object's spectral moments on ShapePipe's
 scale (b_ln = -<ln(lam / 644.20 nm)>, V_DCR = variance of the refraction at
-z = 45 deg over its photons) go to truth_sed.parquet, which ShapePipe's
+z = 45 deg over its photons) go to truth_sed.npz, which ShapePipe's
 colour-corrected PSF reads through SP_TRUTH_SED.
 """
 
@@ -154,11 +154,9 @@ def setup(cfg, truth, stars, shared):
     """The SpectralPsf of a run and each galaxy's and star's row in it.
 
     Galaxies take rows 0..N-1, stars the 28 Pickles rows after them. Writes
-    shared/seds.npz and shared/truth_sed.parquet (RA, DEC, MAG_R, IS_STAR, B_LN, V_DCR
+    shared/seds.npz and shared/truth_sed.npz (RA, DEC, MAG_R, IS_STAR, B_LN, V_DCR
     of every galaxy then every star) on first use.
     """
-    import pandas as pd
-
     lut = dict(np.load(cfg.get("lut") or LUT))
     path = shared / "seds.npz"
     if path.exists():
@@ -175,14 +173,15 @@ def setup(cfg, truth, stars, shared):
             if stars is not None else np.empty(0, dtype=np.int64))
         b_ln, v_dcr = spectral_moments(lut["lam"], weights.astype(np.float64))
         rows = [(truth, gal_sed, False)] + ([(stars, star_sed, True)] if stars is not None else [])
-        pd.DataFrame({
-            "RA": np.concatenate([np.asarray(t["RA"]) for t, _, _ in rows]),
-            "DEC": np.concatenate([np.asarray(t["DEC"]) for t, _, _ in rows]),
-            "MAG_R": np.concatenate([np.asarray(t["MAG_R"]) for t, _, _ in rows]),
-            "IS_STAR": np.concatenate([np.full(len(t), s) for t, _, s in rows]),
-            "B_LN": np.concatenate([b_ln[i] for _, i, _ in rows]),
-            "V_DCR": np.concatenate([v_dcr[i] for _, i, _ in rows]),
-        }).to_parquet(shared / "truth_sed.parquet")
+        np.savez(
+            shared / "truth_sed.npz",
+            RA=np.concatenate([np.asarray(t["RA"]) for t, _, _ in rows]),
+            DEC=np.concatenate([np.asarray(t["DEC"]) for t, _, _ in rows]),
+            MAG_R=np.concatenate([np.asarray(t["MAG_R"]) for t, _, _ in rows]),
+            IS_STAR=np.concatenate([np.full(len(t), s) for t, _, s in rows]),
+            B_LN=np.concatenate([b_ln[i] for _, i, _ in rows]),
+            V_DCR=np.concatenate([v_dcr[i] for _, i, _ in rows]),
+        )
         tmp = shared / f"seds.{os.getpid()}.npz"
         np.savez(tmp, weights=weights, gal_sed=gal_sed, star_sed=star_sed)
         tmp.replace(path)

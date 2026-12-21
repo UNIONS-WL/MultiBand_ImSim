@@ -961,7 +961,7 @@ def main():
         spectral, TRUTH["SED"], star_sed = chromatic.setup(run.cfg["chromatic"], TRUTH, STARS, run.shared)
         if STARS is not None:
             STARS["SED"] = star_sed
-        # draw: false writes the spectra and truth_sed.parquet but draws colour-blind
+        # draw: false writes the spectra and truth_sed.npz but draws colour-blind
         if run.cfg["chromatic"].get("draw", True):
             SPECTRAL = spectral
         print(f"chromatic PSF: {spectral.w.shape[0]} spectra, {spectral.w.shape[1]} wavelengths each, "
