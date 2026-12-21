@@ -41,6 +41,8 @@ import yaml
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS, FITSFixedWarning
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, cKDTree
 from shapepipe.modules.psfex_interp_package.psfex_interp import (
     PSFExInterpolator,
@@ -254,11 +256,35 @@ def read_skills(cfg, cols):
     return pd.concat(parts, ignore_index=True)
 
 
+def group_offsets(ra, dec, link):
+    """Offsets (du, dv) in arcsec (+u West, +v North) of each galaxy from the
+    centroid of its friends-of-friends group with linking length ``link`` arcsec."""
+    ra, dec = np.radians(ra), np.radians(dec)
+    xyz = np.column_stack([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)])
+    i, j = cKDTree(xyz).query_pairs(2 * np.sin(np.radians(link / 3600) / 2), output_type="ndarray").T
+    n = len(ra)
+    n_grp, grp = connected_components(coo_matrix((np.ones(len(i), bool), (i, j)), (n, n)), directed=False)
+    size = np.bincount(grp, minlength=n_grp)
+    c = np.column_stack([np.bincount(grp, v, n_grp) for v in xyz.T])
+    c /= np.linalg.norm(c, axis=1, keepdims=True)
+    d = np.degrees(xyz - c[grp]) * 3600
+    west = np.column_stack([np.sin(ra), -np.cos(ra), np.zeros(n)])
+    north = np.column_stack([-np.sin(dec) * np.cos(ra), -np.sin(dec) * np.sin(ra), np.cos(dec)])
+    du, dv = (d * west).sum(1), (d * north).sum(1)
+    print(f"shear_positions: {n} galaxies in {n_grp} groups, largest {size.max()}, "
+          f"{(size[grp] == 1).mean():.3f} alone, offsets rms {np.sqrt((du**2 + dv**2).mean()):.2f} "
+          f"max {np.hypot(du, dv).max():.1f} arcsec", flush=True)
+    return du, dv
+
+
 def make_truth(run):
     """Input galaxies. `layout: grid`: lattice positions with SKiLLS galaxies
     drawn at random and random position angles. `layout: skills`: every SKiLLS
     galaxy in `mag_range` at its own position and position angle, its patch
-    moved onto the campaign and kept over the exposures (`transplant`), so blending is SKiLLS's."""
+    moved onto the campaign and kept over the exposures (`transplant`), so blending is SKiLLS's.
+    With `shear_positions: {link_arcsec: L}` each branch also shears the positions of the
+    galaxies within a friends-of-friends group about its centroid, as lensing does: GRP_DU
+    and GRP_DV hold the unsheared offsets, and RA, DEC stay unsheared."""
     cfg = run.cfg
     z_col = cfg.get("z_column", "zobs")
     cols = ["index", "Re_arcsec", "BA", "shape/sersic_n", cfg["mag_column"], z_col]
@@ -276,6 +302,9 @@ def make_truth(run):
     q = np.clip(pick["BA"].to_numpy(), Q_MIN, Q_MAX)
     g = (1 - q) / (1 + q)
     mag = pick[cfg["mag_column"]].to_numpy()
+    grp = {}
+    if cfg.get("shear_positions"):
+        grp = dict(zip(("GRP_DU", "GRP_DV"), group_offsets(ra, dec, cfg["shear_positions"]["link_arcsec"])))
     return Table(
         {
             "ID": np.arange(ra.size),
@@ -292,6 +321,7 @@ def make_truth(run):
             "PA_DEG": pa,
             "G1_INT": g * np.cos(np.radians(2 * pa)),
             "G2_INT": g * np.sin(np.radians(2 * pa)),
+            **grp,
         },
         meta={
             "LAYOUT": cfg["layout"],
@@ -637,8 +667,11 @@ def draw_galaxies(cand, x, y, locals_, psf_iter, zp, branches, psf_method, nx=CC
 
     Each galaxy is rendered once per distinct shear ``(g1, g2)`` it receives
     across ``branches`` and accumulated onto every branch that assigns that
-    shear. All shears of a galaxy share the same stamp size ``n``.
+    shear. All shears of a galaxy share the same stamp size ``n``. A catalogue
+    with GRP_DU and GRP_DV has each galaxy moved by the same shear about its
+    group's centroid.
     """
+    grouped = "GRP_DU" in getattr(cand, "colnames", ())
     canvases = {b: galsim.ImageF(nx, ny) for b in branches}
     has_z = "Z_TRUE" in cand.colnames if hasattr(cand, "colnames") else (
         len(cand) > 0 and "Z_TRUE" in cand[0]
@@ -663,7 +696,11 @@ def draw_galaxies(cand, x, y, locals_, psf_iter, zp, branches, psf_method, nx=CC
                 if g == (0.0, 0.0)
                 else _build_galaxy_model(info, "r", 0.0, g, True, psf_here)
             )
-            st = obj.drawImage(nx=n, ny=n, wcs=lw, center=pos, method=psf_method)
+            at = pos
+            if grouped:
+                off = galsim.PositionD(row["GRP_DU"], row["GRP_DV"])
+                at = pos + lw.toImage(off.shear(galsim.Shear(g1=g[0], g2=g[1])) - off)
+            st = obj.drawImage(nx=n, ny=n, wcs=lw, center=at, method=psf_method)
             for b in b_list:
                 overlap = st.bounds & canvases[b].bounds
                 if overlap.isDefined():
