@@ -48,6 +48,7 @@ from shapepipe.modules.psfex_interp_package.psfex_interp import (
     _hsm_row,
 )
 
+from unions import chromatic
 from modules.ImSimObject import (
     Q_MAX,
     Q_MIN,
@@ -262,6 +263,8 @@ def make_truth(run):
     cfg = run.cfg
     z_col = cfg.get("z_column", "zobs")
     cols = ["index", "Re_arcsec", "BA", "shape/sersic_n", cfg["mag_column"], z_col]
+    sdss = [f"{b}_SDSS_apparent_corr" for b in "ugriz"] if "chromatic" in cfg else []
+    cols += [c for c in sdss if c not in cols]
     rng = np.random.default_rng([cfg["seed"], 0])
     if cfg["layout"] == "grid":
         ra, dec = lattice(run)
@@ -292,6 +295,7 @@ def make_truth(run):
             "PA_DEG": pa,
             "G1_INT": g * np.cos(np.radians(2 * pa)),
             "G2_INT": g * np.sin(np.radians(2 * pa)),
+            **{f"SDSS_{c[0].upper()}": pick[c].to_numpy() for c in sdss},
         },
         meta={
             "LAYOUT": cfg["layout"],
@@ -394,6 +398,8 @@ def make_stars(run):
                 "MAG_R": mag,
                 "FLUX_ZP30": 10 ** (-0.4 * (mag - 30)),
                 "TILE_DENSITY": np.full(on.sum(), dens, dtype=np.float64),
+                **({f"SDSS_{b.upper()}": pick[b].to_numpy() for b in "ugri"}
+                   if "chromatic" in run.cfg else {}),
             },
             meta={"CATALOG": name, "SEED": run.cfg["seed"]},
         )
@@ -426,6 +432,7 @@ def make_stars(run):
 
     mag = np.empty(n_keep, dtype=np.float64)
     cat_idx = np.empty(n_keep, dtype=np.int64)
+    sdss = {b: np.empty(n_keep, dtype=np.float64) for b in "ugri"} if "chromatic" in run.cfg else {}
     star_tile_dens = tile_dens[tile_idx] if n_keep else np.empty(0, dtype=np.float64)
     for ci, (_, _, df) in enumerate(cats):
         mask = (cat_for_tile[tile_idx] == ci) if n_keep else np.zeros(0, dtype=bool)
@@ -434,6 +441,8 @@ def make_stars(run):
             pick = df.iloc[rng.choice(len(df), size=m_n)]
             mag[mask] = pick["r"].to_numpy()
             cat_idx[mask] = pick["index"].to_numpy().astype(np.int64)
+            for b, col in sdss.items():
+                col[mask] = pick[b].to_numpy()
 
     return Table(
         {
@@ -444,6 +453,7 @@ def make_stars(run):
             "MAG_R": mag,
             "FLUX_ZP30": 10 ** (-0.4 * (mag - 30)),
             "TILE_DENSITY": star_tile_dens,
+            **{f"SDSS_{b.upper()}": col for b, col in sdss.items()},
         },
         meta={
             "CATALOG": ",".join(c[0] for c in cats),
@@ -671,7 +681,7 @@ def draw_galaxies(cand, x, y, locals_, psf_iter, zp, branches, psf_method, nx=CC
     return canvases
 
 
-TRUTH = STARS = None  # set before the worker pool forks
+TRUTH = STARS = SPECTRAL = None  # set before the worker pool forks
 
 
 def draw_ccd(task):
@@ -708,16 +718,27 @@ def draw_ccd(task):
         locals_ = [gwcs.local(galsim.PositionD(xi, yi)) for xi, yi in zip(x, y)]
         return t, x, y, locals_
 
+    def psfs(sed, x, y, locals_):
+        """The PSF at each position: the CCD's model, or with `chromatic:` the
+        model summed over each object's spectrum (`unions.chromatic`)."""
+        if SPECTRAL is None:
+            return psf.at(x, y, locals_)
+        t_ref = 2 * hsm_sky(psf.stamp, local).moments_sigma ** 2
+        zenith, parallactic = chromatic.geometry(header)
+        return (SPECTRAL.render(p, s, t_ref, zenith, parallactic, chromatic.focal_plane_deg(ccd, xi, yi))
+                for p, s, xi, yi in zip(psf.at(x, y, locals_), sed, x, y))
+
     cand, x, y, locals_ = on_ccd(TRUTH)
-    canvases = draw_galaxies(cand, x, y, locals_, psf.at(x, y, locals_), zp,
-                             run.branches, psf.method)
+    canvases = draw_galaxies(cand, x, y, locals_, psfs(cand["SED"] if SPECTRAL is not None else None, x, y, locals_),
+                             zp, run.branches, psf.method)
 
     stars = galsim.ImageF(CCD_NX, CCD_NY)
     n_star = 0
     if STARS is not None:
         cand_s, xs, ys, locals_s = on_ccd(STARS)
         n_star = len(cand_s)
-        for row, xi, yi, lw, psf_here in zip(cand_s, xs, ys, locals_s, psf.at(xs, ys, locals_s)):
+        for row, xi, yi, lw, psf_here in zip(cand_s, xs, ys, locals_s,
+                                             psfs(cand_s["SED"] if SPECTRAL is not None else None, xs, ys, locals_s)):
             star = psf_here.withFlux(10 ** (-0.4 * (row["MAG_R"] - zp)))
             n = min(star.getGoodImageSize(lw.minLinearScale()), STAMP_MAX)
             st = star.drawImage(nx=n, ny=n, wcs=lw, center=galsim.PositionD(xi, yi),
@@ -922,7 +943,7 @@ def main():
     run.shared.mkdir(parents=True, exist_ok=True)
     (run.shared / "psf").mkdir(exist_ok=True)
 
-    global TRUTH, STARS
+    global TRUTH, STARS, SPECTRAL
     truth_path = run.shared / "truth.fits"
     if not truth_path.exists():
         make_truth(run).write(str(truth_path) + ".tmp", format="fits")
@@ -936,6 +957,12 @@ def main():
             os.replace(str(stars_path) + ".tmp", stars_path)
         STARS = Table.read(stars_path)
         print(f"stars: {len(STARS)}", flush=True)
+    if "chromatic" in run.cfg:
+        SPECTRAL, TRUTH["SED"], star_sed = chromatic.setup(run.cfg["chromatic"], TRUTH, STARS, run.shared)
+        if STARS is not None:
+            STARS["SED"] = star_sed
+        print(f"chromatic PSF: {SPECTRAL.w.shape[0]} spectra, {SPECTRAL.w.shape[1]} wavelengths each",
+              flush=True)
 
     if args.shard:
         exps = exps[args.shard[0]::args.shard[1]]
