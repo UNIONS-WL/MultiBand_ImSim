@@ -7,6 +7,9 @@ wide-field-corrector optics tensor fitted on 716 real UNIONS exposures, and
 Maunakea refraction toward the zenith at the exposure's airmass and parallactic
 angle. The PSFEx model stands for the PSF at the reference wavelength 644.20 nm.
 
+With `chromatic: {draw: false}` the spectra and truth_sed.parquet are written but
+every object is drawn through the colour-blind PSF, for the colour-off half of a pair.
+
 This is narcissus's `SpectralPsf` (narcissus.images.psf.chromatic, branch
 feat/chromatic-image-sims) without its jax dependency: galaxy spectra are
 non-negative mixes of the five Blanton & Roweis templates fitted to the SKiLLS

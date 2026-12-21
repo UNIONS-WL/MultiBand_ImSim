@@ -958,11 +958,14 @@ def main():
         STARS = Table.read(stars_path)
         print(f"stars: {len(STARS)}", flush=True)
     if "chromatic" in run.cfg:
-        SPECTRAL, TRUTH["SED"], star_sed = chromatic.setup(run.cfg["chromatic"], TRUTH, STARS, run.shared)
+        spectral, TRUTH["SED"], star_sed = chromatic.setup(run.cfg["chromatic"], TRUTH, STARS, run.shared)
         if STARS is not None:
             STARS["SED"] = star_sed
-        print(f"chromatic PSF: {SPECTRAL.w.shape[0]} spectra, {SPECTRAL.w.shape[1]} wavelengths each",
-              flush=True)
+        # draw: false writes the spectra and truth_sed.parquet but draws colour-blind
+        if run.cfg["chromatic"].get("draw", True):
+            SPECTRAL = spectral
+        print(f"chromatic PSF: {spectral.w.shape[0]} spectra, {spectral.w.shape[1]} wavelengths each, "
+              f"drawn: {SPECTRAL is not None}", flush=True)
 
     if args.shard:
         exps = exps[args.shard[0]::args.shard[1]]
